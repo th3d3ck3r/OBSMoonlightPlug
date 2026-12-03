@@ -53,6 +53,11 @@ struct Settings {
         if (bufferMs < 0 || bufferMs > 250 || audioOffsetMs < -1000 || audioOffsetMs > 1000)
             throw std::runtime_error("Invalid buffering or audio sync offset");
     }
+    // Everything that is negotiated with the host when a stream starts. The
+    // rest (buffering, audio offset, reconnect, hide behavior) applies live.
+    bool sameStream(const Settings &b) const {
+        return host==b.host && port==b.port && app==b.app && width==b.width && height==b.height && fps==b.fps && bitrate==b.bitrate && codec==b.codec && decoder==b.decoder && channels==b.channels && network==b.network && hdr==b.hdr && fullRange==b.fullRange && hostAudio==b.hostAudio;
+    }
     bool operator==(const Settings &b) const {
         return host==b.host && port==b.port && app==b.app && width==b.width && height==b.height && fps==b.fps && bitrate==b.bitrate && codec==b.codec && decoder==b.decoder && channels==b.channels && bufferMs==b.bufferMs && audioOffsetMs==b.audioOffsetMs && network==b.network && hdr==b.hdr && fullRange==b.fullRange && hostAudio==b.hostAudio && reconnect==b.reconnect && enabled==b.enabled && closeHidden==b.closeHidden;
     }

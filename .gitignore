@@ -6,3 +6,4 @@
 /cmake/.CMakeBuildNumber
 __pycache__/
 *.pyc
+build-mac.log

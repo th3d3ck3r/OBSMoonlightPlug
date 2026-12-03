@@ -1,5 +1,9 @@
 #include "receiver.hpp"
 #include <obs-module.h>
+#include <QDialog>
+#include <QMessageBox>
+#include <QRandomGenerator>
+#include <QTimer>
 #include <memory>
 
 OBS_DECLARE_MODULE()
@@ -16,7 +20,6 @@ void defaults(obs_data_t *d) {
     obs_data_set_default_int(d,"buffer",50);obs_data_set_default_int(d,"audio_offset",0);obs_data_set_default_int(d,"network",0);
     obs_data_set_default_bool(d,"full_range",true);obs_data_set_default_bool(d,"host_audio",true);
     obs_data_set_default_bool(d,"reconnect",true);obs_data_set_default_bool(d,"enabled",false);obs_data_set_default_bool(d,"close_hidden",false);
-    obs_data_set_default_string(d,"pin","1234");
 }
 void *create(obs_data_t *data,obs_source_t *source) {
     try {auto *r=new Receiver(source);r->update(Settings::read(data));return r;}
@@ -33,14 +36,45 @@ bool visibility(obs_properties_t *properties,obs_property_t *,obs_data_t *settin
     obs_property_set_visible(obs_properties_get(properties,"height"),custom);
     return true;
 }
+// Moonlight-style pairing: a new random PIN for every attempt, shown in a
+// small window (on the OBS UI thread, where button callbacks run). The window
+// closes itself when the receiver reports the attempt finished; Cancel stops it.
+void showPairingPin(const std::string &host,const std::shared_ptr<PairPrompt> &prompt) {
+    auto *box=new QMessageBox(QMessageBox::Information,"Pair with host",QString(),QMessageBox::Cancel);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::NonModal);
+    box->setWindowFlag(Qt::WindowStaysOnTopHint,true);
+    box->setTextFormat(Qt::RichText);
+    box->setText(QString("<p>Enter this PIN on <b>%1</b>:</p>"
+                         "<p style='font-size:32pt'><b>%2</b></p>"
+                         "<p>Open the host's web page and go to its <b>PIN</b> / pairing page "
+                         "(Sunshine, Vibepollo and Apollo all have one). You can name this receiver there.</p>"
+                         "<p>This window closes by itself when pairing finishes.</p>")
+                     .arg(QString::fromStdString(host).toHtmlEscaped(),QString::fromStdString(prompt->pin)));
+    auto *timer=new QTimer(box);
+    timer->setInterval(250);
+    QObject::connect(timer,&QTimer::timeout,box,[box,prompt]{if(prompt->finished)box->close();});
+    QObject::connect(box,&QDialog::finished,box,[prompt](int){if(!prompt->finished)prompt->cancel=true;});
+    timer->start();
+    box->show();
+    box->raise();
+}
 bool pairButton(obs_properties_t *,obs_property_t *,void *data) {
     auto *r=static_cast<Receiver*>(data);
-    // Source settings are obtained through the receiver's public source accessor.
     auto *settings=obs_source_get_settings(r->source());
     auto config=Settings::read(settings);config.enabled=false;
-    auto pin=std::string(obs_data_get_string(settings,"pin"));
+    auto prompt=std::make_shared<PairPrompt>();
+    prompt->pin=QString("%1").arg(QRandomGenerator::system()->bounded(10000),4,10,QChar('0')).toStdString();
     obs_data_set_bool(settings,"enabled",false);obs_source_update(r->source(),settings);
-    r->request(Receiver::Job::Pair,config,pin);obs_data_release(settings);return true;
+    r->request(Receiver::Job::Pair,config,prompt);obs_data_release(settings);
+    if(!config.host.empty())showPairingPin(config.host,prompt);
+    return true;
+}
+bool unpairButton(obs_properties_t *,obs_property_t *,void *data) {
+    auto *r=static_cast<Receiver*>(data);auto *settings=obs_source_get_settings(r->source());
+    auto config=Settings::read(settings);config.enabled=false;
+    obs_data_set_bool(settings,"enabled",false);obs_source_update(r->source(),settings);
+    r->request(Receiver::Job::Unpair,config);obs_data_release(settings);return true;
 }
 bool appsButton(obs_properties_t *,obs_property_t *,void *data) {
     auto *r=static_cast<Receiver*>(data);auto *settings=obs_source_get_settings(r->source());
@@ -76,8 +110,8 @@ obs_properties_t *properties(void *data) {
     auto *r=static_cast<Receiver*>(data);auto *p=obs_properties_create();
     obs_properties_add_text(p,"host","Host address",OBS_TEXT_DEFAULT);
     obs_properties_add_int(p,"port","GameStream HTTP port",1,65535,1);
-    obs_properties_add_text(p,"pin","Four-digit pairing PIN (enter on host)",OBS_TEXT_PASSWORD);
-    obs_properties_add_button2(p,"pair","Pair with host",pairButton,r);
+    obs_properties_add_button2(p,"pair","Pair with host (shows a PIN to enter on the host)",pairButton,r);
+    obs_properties_add_button2(p,"unpair","Unpair this host",unpairButton,r);
     obs_properties_add_button2(p,"apps","Refresh host apps (disconnects stream)",appsButton,r);
     auto *app=obs_properties_add_list(p,"app","Host app / desktop",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(app,"Desktop (automatically locate)",0);
@@ -113,8 +147,8 @@ obs_properties_t *properties(void *data) {
     std::string status=r?r->status():"Disconnected";
     obs_properties_add_text(p,"status",status.c_str(),OBS_TEXT_INFO);
     obs_properties_add_button2(p,"refresh_status","Refresh connection status",refreshButton,r);
-    obs_properties_add_text(p,"notice","Receive only. No gameplay input. Changes reconnect the source. No separate player window. OBS controls recording encoding.",OBS_TEXT_INFO);
-    if(!r)for(const char *key:{"pair","apps","connect","disconnect","apply_preset"})obs_property_set_enabled(obs_properties_get(p,key),false);
+    obs_properties_add_text(p,"notice","Receive only. No gameplay input. Stream setting changes apply on the next Connect; buffering and audio offset apply immediately. No separate player window. OBS controls recording encoding.",OBS_TEXT_INFO);
+    if(!r)for(const char *key:{"pair","unpair","apps","connect","disconnect","apply_preset"})obs_property_set_enabled(obs_properties_get(p,key),false);
     return p;
 }
 }
