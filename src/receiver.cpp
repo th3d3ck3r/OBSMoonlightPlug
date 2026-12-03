@@ -17,19 +17,66 @@ std::mutex sessionMutex;
 std::atomic<Receiver*> current{nullptr};
 std::string storageDirectory;
 
-QString hostStore(const Settings &s) {
-    auto key=QCryptographicHash::hash(QByteArray::fromStdString(s.host+":"+std::to_string(s.port)),QCryptographicHash::Sha256).toHex();
-    return QString::fromStdString(storageDirectory)+"/host-"+key+".ini";
+// Paired host certificates are stored per host ID (the uniqueid each host
+// reports), so a changed IP address or typing a name instead of an IP does
+// not lose the pairing. Older builds stored them per typed address; those
+// files are moved over the first time the host is reached.
+QString addressKey(const Settings &s) {return QString::fromStdString(s.host+":"+std::to_string(s.port));}
+QString storeFor(const QString &key) {
+    auto hash=QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256).toHex();
+    return QString::fromStdString(storageDirectory)+"/host-"+QString::fromLatin1(hash)+".ini";
 }
-PeerCertificate loadPin(const Settings &s) {
-    QSettings store(hostStore(s),QSettings::IniFormat);
+QString idStore(const QString &hostId) {return storeFor("id:"+hostId);}
+PeerCertificate readPin(const QString &path) {
+    if(!QFile::exists(path))return PeerCertificate();
+    QSettings store(path,QSettings::IniFormat);
     return PeerCertificate(store.value("certificate").toByteArray());
 }
-void savePin(const Settings &s,const PeerCertificate &cert) {
-    QSettings store(hostStore(s),QSettings::IniFormat);store.setValue("certificate",cert.toPem());store.sync();
-    if(store.status()!=QSettings::NoError)throw std::runtime_error("Cannot save paired host certificate");
-    QFile::setPermissions(hostStore(s),QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+void writePin(const QString &path,const PeerCertificate &cert,const Settings &s) {
+    {
+        QSettings store(path,QSettings::IniFormat);
+        store.setValue("certificate",cert.toPem());store.setValue("address",addressKey(s));store.sync();
+        if(store.status()!=QSettings::NoError)throw std::runtime_error("Cannot save paired host certificate");
+    }
+    QFile::setPermissions(path,QFileDevice::ReadOwner|QFileDevice::WriteOwner);
 }
+PeerCertificate loadPin(const QString &hostId,const Settings &s) {
+    auto cert=readPin(idStore(hostId));
+    if(cert.isNull()) {
+        auto legacy=storeFor(addressKey(s));
+        cert=readPin(legacy);
+        if(!cert.isNull()) {writePin(idStore(hostId),cert,s);QFile::remove(legacy);}
+    }
+    return cert;
+}
+void savePin(const QString &hostId,const Settings &s,const PeerCertificate &cert) {writePin(idStore(hostId),cert,s);}
+// Forget a host: by ID when it was reachable, and every stored file that
+// was saved for this address (works while the host is offline).
+int forgetPins(const QString &hostId,const Settings &s) {
+    int removed=0;
+    if(!hostId.isEmpty() && QFile::remove(idStore(hostId)))++removed;
+    if(QFile::remove(storeFor(addressKey(s))))++removed;
+    QDir directory(QString::fromStdString(storageDirectory));
+    for(const auto &name:directory.entryList({"host-*.ini"},QDir::Files)) {
+        auto path=directory.filePath(name);
+        bool match;{QSettings store(path,QSettings::IniFormat);match=store.value("address").toString()==addressKey(s);}
+        if(match && QFile::remove(path))++removed;
+    }
+    return removed;
+}
+struct HostInfo { QString info, id; PeerCertificate cert; };
+// Ask the host who it is over HTTP, then repeat over HTTPS with the pinned
+// certificate when this receiver has one, which reports the pairing status.
+HostInfo openHost(NvHTTP &http,const Settings &s) {
+    HostInfo host;
+    host.info=http.getServerInfo(NvHTTP::NVLL_ERROR);
+    host.id=NvHTTP::getXmlString(host.info,"uniqueid");
+    if(host.id.isEmpty())host.id="address:"+addressKey(s);
+    host.cert=loadPin(host.id,s);
+    if(!host.cert.isNull()) {http.setServerCert(host.cert);host.info=http.getServerInfo(NvHTTP::NVLL_ERROR);}
+    return host;
+}
+bool isPaired(const HostInfo &host) {return !host.cert.isNull() && NvHTTP::getXmlString(host.info,"PairStatus")=="1";}
 Receiver *owner(){return current.load();}
 int videoSetup(int f,int w,int h,int r,void *ctx,int){try{return static_cast<Receiver*>(ctx)->media.videoSetup(f,w,h,r);}catch(...){return -1;}}
 int videoFrame(PDECODE_UNIT du){try{auto *r=owner();return r?r->media.videoFrame(du):DR_NEED_IDR;}catch(...){return DR_NEED_IDR;}}
@@ -70,25 +117,46 @@ void initializeIdentity(const std::string &directory) {
 }
 
 Receiver::Receiver(obs_source_t *source):media(source),source_(source) {
+    // Show the newest frame at each OBS render tick; Media paces frames itself.
+    if(source)obs_source_set_async_unbuffered(source,true);
     thread_=QThread::create([this]{run();});thread_->setObjectName("OBS GameStream Receiver");thread_->start();
 }
 Receiver::~Receiver() {
     {
         std::lock_guard<std::mutex> lock(mutex_);closing_=true;cancel_=true;
+        if(prompt_){prompt_->cancel=true;prompt_->finished=true;}
     }
     if(current.load()==this && starting_.load())LiInterruptConnection();
     changed_.notify_all();thread_->wait();delete thread_;
 }
-void Receiver::request(Job job,const Settings &s,std::string pin) {
+void Receiver::request(Job job,const Settings &s,std::shared_ptr<PairPrompt> prompt) {
     {
-        std::lock_guard<std::mutex> lock(mutex_);desired_=s;next_=job;pin_=std::move(pin);pending_=true;cancel_=true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        // A new request replaces any pairing attempt that is still open.
+        if(prompt_ && prompt_!=prompt){prompt_->cancel=true;prompt_->finished=true;}
+        desired_=s;next_=job;prompt_=std::move(prompt);pending_=true;cancel_=true;
     }
     if(current.load()==this && starting_.load())LiInterruptConnection();
     changed_.notify_all();
 }
+// OBS calls this for every edit in Source Properties. Only switching the
+// connection on or off starts or stops the stream here; other stream settings
+// are saved and used on the next Connect, so typing in a field never restarts
+// a running stream. Buffering and audio offset apply immediately.
 void Receiver::update(const Settings &s) {
-    {std::lock_guard<std::mutex> lock(mutex_);if(desired_==s)return;}
-    request(s.enabled?Job::Update:Job::Stop,s);
+    bool start=false,stop=false,saved=false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(desired_==s)return;
+        start=s.enabled && !desired_.enabled;
+        stop=!s.enabled && desired_.enabled;
+        saved=s.enabled && desired_.enabled && !desired_.sameStream(s);
+        if(!start && !stop)desired_=s;
+    }
+    media.setLive(s.bufferMs,s.audioOffsetMs);
+    if(start)request(Job::Update,s);
+    else if(stop)request(Job::Stop,s);
+    else if(saved)message("Settings saved. Click Connect to apply them to the stream.");
 }
 void Receiver::active(bool active) {
     Settings s;
@@ -114,23 +182,29 @@ void Receiver::notifyProperties() {
     },weak,false);
 }
 void Receiver::terminated(int error) {
-    message("Stream ended ("+std::to_string(error)+").");ended_=true;changed_.notify_all();
+    message("Stream ended ("+std::to_string(error)+").");
+    {std::lock_guard<std::mutex> lock(mutex_);ended_=true;}
+    changed_.notify_all();
 }
 void Receiver::run() {
     for(;;) {
-        Settings s;Job job;std::string pin;
+        Settings s;Job job;std::shared_ptr<PairPrompt> prompt;
         {
             std::unique_lock<std::mutex> lock(mutex_);changed_.wait(lock,[this]{return closing_||pending_;});
             if(closing_)return;
-            s=desired_;job=next_;pin=pin_;pending_=false;cancel_=false;
+            s=desired_;job=next_;prompt=prompt_;pending_=false;cancel_=false;
             if(s.closeHidden&&!active_&&job==Job::Update)job=Job::Stop;
         }
         int delay=1;
         for(;;) {
             bool retry=false;
-            try {perform(job,s,pin);retry=job==Job::Update && s.enabled && s.reconnect;}
+            auto began=std::chrono::steady_clock::now();
+            try {perform(job,s,prompt);retry=job==Job::Update && s.enabled && s.reconnect;}
             catch(const std::exception &e) {if(!cancel_)message(std::string("Error: ")+e.what());retry=job==Job::Update&&s.enabled&&s.reconnect;}
+            if(prompt)prompt->finished=true;
             if(!retry||cancel_)break;
+            // A stream that ran for a while was a success: start backing off again from 1 s.
+            if(std::chrono::steady_clock::now()-began>std::chrono::seconds(60))delay=1;
             message("Disconnected. Retrying in "+std::to_string(delay)+" seconds.");
             std::unique_lock<std::mutex> lock(mutex_);
             if(changed_.wait_for(lock,std::chrono::seconds(delay),[this]{return closing_||pending_;}))break;
@@ -138,26 +212,48 @@ void Receiver::run() {
         }
     }
 }
-void Receiver::perform(Job job,const Settings &s,const std::string &pin) {
+void Receiver::perform(Job job,const Settings &s,const std::shared_ptr<PairPrompt> &prompt) {
     if(job==Job::Stop){obs_source_output_video(source_,nullptr);message("Disconnected — no host input sent.");return;}
     s.validate();
-    if(job==Job::Pair||job==Job::Apps)hostOperation(job,s,pin);
+    if(job==Job::Pair||job==Job::Apps||job==Job::Unpair)hostOperation(job,s,prompt);
     else connectStream(s);
 }
-void Receiver::hostOperation(Job job,const Settings &s,const std::string &pin) {
+void Receiver::hostOperation(Job job,const Settings &s,const std::shared_ptr<PairPrompt> &prompt) {
     NvAddress address(QString::fromStdString(s.host),static_cast<uint16_t>(s.port));
-    NvHTTP http(address,0,loadPin(s),true);http.setCancellationFlag(&cancel_);
-    auto info=http.getServerInfo(NvHTTP::NVLL_ERROR);
+    NvHTTP http(address,0,PeerCertificate(),true);http.setCancellationFlag(&cancel_);
+    if(job==Job::Unpair) {
+        QString id;
+        try {id=NvHTTP::getXmlString(http.getServerInfo(NvHTTP::NVLL_NONE,true),"uniqueid");} catch(const std::exception&) {}
+        int removed=forgetPins(id,s);
+        message(removed?"Unpaired. To also remove this receiver from the host, delete it in the host's web page.":"This host was not paired.");
+        return;
+    }
+    auto host=openHost(http,s);
     if(job==Job::Pair) {
-        if(pin.size()!=4 || pin.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Choose a four-digit PIN, then enter it in the host's pairing page");
-        message("Pairing. Enter the displayed PIN in Apollo/Sunshine's host pairing page.");
-        auto version=NvHTTP::getXmlString(info,"appversion");
-        if(NvHTTP::parseQuad(version).isEmpty())throw std::runtime_error("Host did not report a valid version");
-        NvPairingManager pairing(address,http.httpsPort(),http.serverCert(),&cancel_);
-        PeerCertificate cert;
-        auto result=pairing.pair(version,QString::fromStdString(pin),cert);
-        if(result!=NvPairingManager::PAIRED)throw std::runtime_error(result==NvPairingManager::PIN_WRONG?"Pairing PIN did not match":"Pairing failed; check the host pairing page");
-        savePin(s,cert);http.setServerCert(cert);message("Paired. Refresh the app list, then connect.");
+        if(!prompt)throw std::runtime_error("Start pairing with the Pair with host button");
+        if(isPaired(host)) {
+            prompt->finished=true;
+            message("Already paired with this host. Click Connect.");
+        } else {
+            message("Pairing: enter PIN "+prompt->pin+" on the host's web page.");
+            auto version=NvHTTP::getXmlString(host.info,"appversion");
+            if(NvHTTP::parseQuad(version).isEmpty())throw std::runtime_error("Host did not report a valid version");
+            NvPairingManager pairing(address,http.httpsPort(),PeerCertificate(),&prompt->cancel);
+            PeerCertificate cert;
+            NvPairingManager::PairState result;
+            try {result=pairing.pair(version,QString::fromStdString(prompt->pin),cert);}
+            catch(const std::exception &e) {
+                prompt->finished=true;
+                if(prompt->cancel){message("Pairing cancelled.");return;}
+                throw std::runtime_error(std::string("Pairing failed: ")+e.what()+". The PIN must be entered on the host within about a minute.");
+            }
+            prompt->finished=true;
+            if(result==NvPairingManager::ALREADY_IN_PROGRESS)throw std::runtime_error("The host is already pairing with another device. Finish or cancel that on the host, then try again");
+            if(result==NvPairingManager::PIN_WRONG)throw std::runtime_error("The PIN entered on the host did not match. Click Pair with host to try again");
+            if(result!=NvPairingManager::PAIRED)throw std::runtime_error("Pairing failed. Check the host's web page, then try again");
+            savePin(host.id,s,cert);http.setServerCert(cert);
+            message("Paired. Choose an app (or keep Desktop), then click Connect.");
+        }
     }
     auto list=http.getAppList();
     {std::lock_guard<std::mutex> lock(mutex_);apps_.clear();for(const auto &app:list)apps_.emplace_back(app.id,app.name.toStdString());}
@@ -167,10 +263,11 @@ void Receiver::connectStream(const Settings &s) {
     std::unique_lock<std::mutex> ownership(sessionMutex,std::try_to_lock);
     if(!ownership.owns_lock())throw std::runtime_error("Only one GameStream Receiver can be connected per OBS process");
     NvAddress address(QString::fromStdString(s.host),static_cast<uint16_t>(s.port));
-    auto cert=loadPin(s);if(cert.isNull())throw std::runtime_error("Pair this OBS receiver with the host first");
-    NvHTTP http(address,0,cert,true);http.setCancellationFlag(&cancel_);
-    auto info=http.getServerInfo(NvHTTP::NVLL_ERROR);
-    if(NvHTTP::getXmlString(info,"PairStatus")!="1")throw std::runtime_error("Host does not recognize this receiver; pair again");
+    NvHTTP http(address,0,PeerCertificate(),true);http.setCancellationFlag(&cancel_);
+    auto host=openHost(http,s);
+    if(host.cert.isNull())throw std::runtime_error("This host is not paired yet. Click Pair with host");
+    if(!isPaired(host))throw std::runtime_error("This host no longer recognizes this receiver. Click Pair with host to pair again");
+    const QString &info=host.info;
     int app=s.app;
     if(app==0) {
         auto list=http.getAppList();

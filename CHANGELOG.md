@@ -1,5 +1,12 @@
 # Changelog
 
+## Pairing, frame pacing and connection repair
+
+- Moonlight-style pairing: random PIN per attempt shown in a pop-up, Cancel support, Unpair button. Pairings are stored per host ID (migrated from the old per-address files).
+- Frame pacing: frames are released on the local clock at a steady offset from the host's capture timestamps, and the source runs in OBS unbuffered mode, fixing stutter at 60 FPS streams on a 60 FPS canvas. Audio resyncs in both directions.
+- Editing Source Properties no longer restarts a running stream; buffering and audio offset apply live. Fixed a missed stream-ended wakeup and reset the reconnect backoff after a long stream.
+- scripts/build-mac.sh: checked one-command build and install on a Mac.
+
 ## Hardware video color repair
 
 Pass decoded NV12/P010 frames directly to OBS with their original plane pitches instead of running a redundant same-format swscale conversion. The full-range NV12 conversion could leave chroma zeroed, causing green video. Regression tests check chroma values across padded rows for SDR/HDR and full/limited range.
