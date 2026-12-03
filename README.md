@@ -57,7 +57,7 @@ Close OBS first and keep every bundled runtime library alongside the plugin.
 
 **Windows:** Copy the artifact's obs-gamestream-receiver directory into `%ProgramData%\obs-studio\plugins\`. It should contain `bin\64bit\obs-gamestream-receiver.dll` and its data directory. Relaunch OBS. Do not install the Linux .so on Windows.
 
-**Mac:** Copy `obs-gamestream-receiver.plugin` to `~/Library/Application Support/obs-studio/plugins/`, creating the folder if necessary. Relaunch OBS. Downloaded development bundles may require approval through macOS Privacy & Security. This project does not supply a notarized installer yet.
+**Mac:** Unzip the download (it may contain a second zip; unzip that too), then double-click **Install.command**. It asks before quitting OBS, backs up any older copy to `~/Library/Application Support/obs-studio/plugin-backups/`, copies the plugin to `~/Library/Application Support/obs-studio/plugins/` and clears the macOS download quarantine. Because the installer is not notarized, macOS may refuse to open it the first time: right-click it and choose **Open**, or allow it in System Settings → Privacy & Security. To install by hand instead, copy `obs-gamestream-receiver.plugin` into that plugins folder.
 
 If the source is missing, check OBS Help → Log Files → View Current Log for GameStream Receiver errors. Remove the installed plugin folder to uninstall.
 

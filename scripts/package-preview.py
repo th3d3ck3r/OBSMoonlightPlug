@@ -36,6 +36,11 @@ for sdk in Path('.deps').glob('obs-deps-*'):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 shutil.copy2('README.md', stage / 'README.md')
+if platform == 'macos-universal':
+    # Double-click installer that copies the plugin into the OBS plugins folder.
+    installer = stage / 'Install.command'
+    shutil.copy2('scripts/macos/Install.command', installer)
+    os.chmod(installer, 0o755)
 shutil.copy2('docs/UPSTREAM.md', stage / 'UPSTREAM.md')
 archive = Path(f'obs-gamestream-receiver-{platform}.zip').resolve()
 if platform == 'macos-universal':
@@ -59,5 +64,7 @@ if platform == 'macos-universal':
         subprocess.run(['lipo', str(executable), '-verify_arch', 'arm64', 'x86_64'], check=True)
         if not os.access(executable, os.X_OK):
             raise RuntimeError('Archive lost executable permissions')
+        if not os.access(Path(directory) / 'Install.command', os.X_OK):
+            raise RuntimeError('Archive lost installer permissions')
     print('Extracted Mac ZIP passed strict signature, universal architecture and executable permission checks')
 print(archive)
