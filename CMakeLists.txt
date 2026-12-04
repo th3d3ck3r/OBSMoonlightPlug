@@ -30,6 +30,20 @@ endif()
 
 if(ENABLE_QT)
   find_package(Qt6 REQUIRED COMPONENTS Core Network Widgets)
+  # Qt before 6.9 links AGL on macOS (via WrapOpenGL::WrapOpenGL). Apple removed
+  # AGL from the macOS 26 SDK (Xcode 26) and says it is safe to stop linking it,
+  # so drop it; otherwise linking fails with "framework 'AGL' not found".
+  if(APPLE)
+    foreach(_qt_gl_target IN ITEMS WrapOpenGL::WrapOpenGL Qt6::Gui)
+      if(TARGET ${_qt_gl_target})
+        get_target_property(_qt_gl_libs ${_qt_gl_target} INTERFACE_LINK_LIBRARIES)
+        if(_qt_gl_libs)
+          list(FILTER _qt_gl_libs EXCLUDE REGEX "(^|[ /])AGL($|\\.framework)")
+          set_target_properties(${_qt_gl_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${_qt_gl_libs}")
+        endif()
+      endif()
+    endforeach()
+  endif()
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Network Qt6::Widgets)
   target_compile_options(
     ${CMAKE_PROJECT_NAME}
