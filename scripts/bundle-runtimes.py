@@ -11,6 +11,14 @@ import sys
 import re
 
 
+def require_archs(path, archs):
+    # `lipo -archs` works with every lipo; newer ones accept only one -verify_arch architecture.
+    found = subprocess.run(['lipo', '-archs', str(path)], check=True, capture_output=True, text=True).stdout.split()
+    missing = [a for a in archs if a not in found]
+    if missing:
+        raise RuntimeError(f'{path} is missing {", ".join(missing)} (has {" ".join(found)})')
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("plugin",type=Path)
@@ -40,7 +48,9 @@ def main():
         visited.add(binary)
         if mac:
             output=subprocess.check_output(["otool","-L",str(binary)],text=True)
-            dependencies=[line.strip().split(" (",1)[0] for line in output.splitlines()[1:]]
+            # Universal files list one "path (architecture x):" header per architecture.
+            dependencies=list(dict.fromkeys(line.strip().split(" (",1)[0] for line in output.splitlines()
+                                            if line.startswith(("\t"," ")) and line.strip()))
         else:
             output=subprocess.check_output(["dumpbin","/DEPENDENTS",str(binary)],text=True)
             dependencies=re.findall(r"(?im)^\s+([\w.+-]+\.dll)\s*$",output)
@@ -49,6 +59,8 @@ def main():
             # These are provided by OBS or the operating system. Do not bundle a second Qt runtime.
             if lower.startswith(("qt6","qtcore","qtnetwork","obs","libobs","api-ms-","ext-ms-","vcruntime","msvcp")) or ".framework/" in dependency or dependency.startswith(("/System/","/usr/lib/")):
                 continue
+            if mac and dependency.startswith(("/opt/homebrew/","/usr/local/","/opt/local/")):
+                raise RuntimeError(f"{binary.name} links {dependency} from outside the dependency bundle (Homebrew/MacPorts); it would only load on this Mac")
             source=lookup.get(lower)
             if source is None:
                 if mac and dependency.startswith(("@rpath/","@loader_path/")):
@@ -69,7 +81,7 @@ def main():
     (manifest_directory/"receiver-media-runtime-files.txt").write_text("\n".join(bundled)+"\n")
     if mac:
         for binary in visited:
-            subprocess.run(["lipo",str(binary),"-verify_arch",*args.archs.split(",")],check=True)
+            require_archs(binary,args.archs.split(","))
         # Sign nested code first, then the complete plugin. Do not write into
         # the bundle after this point.
         for binary in sorted(visited):

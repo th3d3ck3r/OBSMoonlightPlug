@@ -20,7 +20,7 @@
 
 # ----------------------------------------------------------------- settings --
 REPO_URL="https://github.com/th3d3ck3r/OBSMoonlightPlug.git"
-BRANCH="main"
+BRANCH=""   # empty: keep building the branch already in source/ (main on the first run)
 PROJECT_TITLE="OBSMoonlightPlug"
 PROJECT_SUBTITLE="GameStream Receiver for OBS"
 PLUGIN_NAME="obs-gamestream-receiver.plugin"
@@ -53,6 +53,7 @@ BUILD_MODE=""        # clt (Command Line Tools + installed OBS) or xcode
 HAVE_XCODE=0
 OBS_VERSION=""
 ARCH="$(uname -m)"
+UPDATED=0
 
 if [ -t 1 ]; then
   R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; C=$'\033[36m'; D=$'\033[2m'; B=$'\033[1m'; N=$'\033[0m'
@@ -260,11 +261,17 @@ show_failure() {  # show_failure LOGFILE [lines]
   term_width
   # Only the output of the step that failed (after the last ===== marker).
   section=$(awk '/^===== /{buf=""; next} /^\$ /{next} {buf=buf $0 "\n"} END{printf "%s", buf}' "$log")
-  lines=$(printf '%s\n' "$section" | grep -E -i '(error|fatal|failed|not found|cannot|no such|denied|\*\*)' \
-          | grep -v -E -i '(warning:|-- Performing Test|-- Check |WARNING_AS_ERROR|-Werror|-Wno-error)' | tail -n "$n")
-  [ -z "$lines" ] && lines=$(printf '%s\n' "$section" | tail -n "$n")
-  printf '\n  %sWhat went wrong (most relevant lines):%s\n' "$B" "$N"
-  printf '%s' "$R"; printf '%s\n' "$(asc "$lines")" | fold -w $((W - 4)) | sed 's/^/    /'; printf '%s' "$N"
+  # Lines that look like errors (not banners such as OpenSSL's *** boxes),
+  # then always the last lines of output, where the actual failure usually is.
+  lines=$(printf '%s\n' "$section" | grep -v -E '^[[:space:]]*\*\*\*' \
+          | grep -E -i '(error|fatal|failed|not found|cannot|can.t |no such|denied|\*\* )' \
+          | grep -v -E -i '(warning:|-- Performing Test|-- Check |WARNING_AS_ERROR|-Werror|-Wno-error)' | tail -n 20)
+  if [ -n "$lines" ]; then
+    printf '\n  %sError lines:%s\n' "$B" "$N"
+    printf '%s' "$R"; printf '%s\n' "$(asc "$lines")" | fold -w $((W - 4)) | sed 's/^/    /'; printf '%s' "$N"
+  fi
+  printf '\n  %sLast lines of output:%s\n' "$B" "$N"
+  printf '%s' "$D"; asc "$(printf '%s\n' "$section" | grep -v '^[[:space:]]*$' | tail -n 15)" | fold -w $((W - 4)) | sed 's/^/    /'; printf '\n%s' "$N"
   printf '\n  %sFull log:%s\n' "$B" "$N"; wrapped 4 "$log"
 }
 
@@ -468,6 +475,10 @@ get_source() {
       || { show_failure "$LOGS/2-source.log"; fail_stage "Could not download the project."; }
   else
     old=$(git -C "$SRC" rev-parse HEAD 2>/dev/null)
+    if [ "$ONLINE" = 1 ] && [ "$BRANCH" != "main" ] && ! git -C "$SRC" ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+      warn "Branch $BRANCH is no longer on GitHub (it was probably merged); building main"
+      BRANCH="main"
+    fi
     if [ "$ONLINE" = 1 ]; then
       run_step "Fetching updates" "$LOGS/2-source.log" spin \
         git -C "$SRC" fetch --prune origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
@@ -575,7 +586,8 @@ test_libraries_bundled() {  # no reference to Homebrew, /usr/local, home or buil
   local f ref found=""
   while IFS= read -r f; do
     file "$f" | grep -q 'Mach-O' || continue
-    for ref in $(otool -L "$f" | tail -n +2 | awk '{print $1}'); do
+    # Indented lines are references; "path (architecture x):" lines are headers.
+    for ref in $(otool -L "$f" | grep -E '^[[:space:]]' | awk '{print $1}' | grep -v -x -F "$(otool -D "$f" 2>/dev/null | tail -n +2)"); do
       case "$ref" in
         /opt/homebrew/*|/usr/local/*|/Users/*|"$SRC"/*) found="$found$f -> $ref"$'\n' ;;
       esac
@@ -583,6 +595,15 @@ test_libraries_bundled() {  # no reference to Homebrew, /usr/local, home or buil
   done < <(find "$OUT/$PLUGIN_NAME/Contents" -type f \( -perm -0100 -o -name '*.dylib' \))
   if [ -n "$found" ]; then printf 'Libraries outside the bundle:\n%s' "$found"; return 1; fi
   echo "All library references are inside the bundle, OBS or macOS."
+}
+
+has_archs() {  # has_archs FILE ARCH...   (lipo -archs works with every lipo version)
+  local file="$1" found arch; shift
+  found=" $(lipo -archs "$file" 2>&1) "
+  echo "$file:$found"
+  for arch in "$@"; do
+    case "$found" in *" $arch "*) ;; *) echo "missing $arch"; return 1 ;; esac
+  done
 }
 
 test_obs_compatible() {
@@ -601,9 +622,9 @@ run_tests() {
   run_test "Receive-only audit (repo test)" python3 "$SRC/tests/audit_receive_only.py"
   run_test "Plugin signature is valid" codesign --verify --deep --strict --verbose=2 "$OUT/$PLUGIN_NAME"
   if [ "$BUILD_MODE" = clt ]; then
-    run_test "Binary is $ARCH" lipo "$exe" -verify_arch "$ARCH"
+    run_test "Binary is $ARCH" has_archs "$exe" "$ARCH"
   else
-    run_test "Universal binary (arm64 + x86_64)" lipo "$exe" -verify_arch arm64 x86_64
+    run_test "Universal binary (arm64 + x86_64)" has_archs "$exe" arm64 x86_64
   fi
   run_test "Libraries bundled (no Homebrew paths)" test_libraries_bundled
   run_test "Repo scripts parse" sh -c 'for f in "$1"/scripts/*.sh "$1"/scripts/macos/*.command; do [ -f "$f" ] || continue; echo "$f"; bash -n "$f" || exit 1; done' _ "$SRC"
@@ -692,8 +713,38 @@ prune_logs() {  # keep the 10 most recent runs (only inside this folder)
 }
 
 # ==================================================================== main ==
+# Which branch to build: the one set above, else the one source/ is already
+# on, else main.
+resolve_branch() {
+  if [ -z "$BRANCH" ] && [ -d "$SRC/.git" ]; then
+    BRANCH=$(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  fi
+  [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ] && BRANCH="main"
+}
+
+# Replace this builder with the newer copy that ships in the project, then
+# restart it, so it never has to be downloaded again.
+self_update() {
+  local me="$HERE/$(basename "$0")" repo_copy="$SRC/scripts/macos/Build-OBSMoonlightPlug.command"
+  [ "$UPDATED" = 1 ] && return 0
+  [ -f "$repo_copy" ] || return 0
+  cmp -s "$repo_copy" "$me" && return 0
+  if ! bash -n "$repo_copy" 2>/dev/null; then
+    warn "The project's newer builder has a problem; keeping this version"
+    return 0
+  fi
+  if cp "$repo_copy" "$me.new" && chmod 755 "$me.new" && mv -f "$me.new" "$me"; then
+    ok "Builder updated to the newest version from the project; restarting it"
+    exec bash "$me" --updated
+  fi
+  rm -f "$me.new"
+  warn "Could not update the builder; continuing with this version"
+}
+
 main() {
+  [ "${1:-}" = "--updated" ] && UPDATED=1
   cd "$HERE" || exit 1
+  resolve_branch
   mkdir -p "$LOGS" "$CACHE"
   ln -sfn "$LOGS" "$HERE/logs/latest" 2>/dev/null
   printf '\n'
@@ -704,6 +755,7 @@ main() {
   box_bottom
   check_machine
   get_source
+  self_update
   build
   run_tests
   summary
