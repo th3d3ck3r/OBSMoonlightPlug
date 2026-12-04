@@ -48,7 +48,9 @@ def main():
         visited.add(binary)
         if mac:
             output=subprocess.check_output(["otool","-L",str(binary)],text=True)
-            dependencies=[line.strip().split(" (",1)[0] for line in output.splitlines()[1:]]
+            # Universal files list one "path (architecture x):" header per architecture.
+            dependencies=list(dict.fromkeys(line.strip().split(" (",1)[0] for line in output.splitlines()
+                                            if line.startswith(("\t"," ")) and line.strip()))
         else:
             output=subprocess.check_output(["dumpbin","/DEPENDENTS",str(binary)],text=True)
             dependencies=re.findall(r"(?im)^\s+([\w.+-]+\.dll)\s*$",output)
@@ -57,6 +59,8 @@ def main():
             # These are provided by OBS or the operating system. Do not bundle a second Qt runtime.
             if lower.startswith(("qt6","qtcore","qtnetwork","obs","libobs","api-ms-","ext-ms-","vcruntime","msvcp")) or ".framework/" in dependency or dependency.startswith(("/System/","/usr/lib/")):
                 continue
+            if mac and dependency.startswith(("/opt/homebrew/","/usr/local/","/opt/local/")):
+                raise RuntimeError(f"{binary.name} links {dependency} from outside the dependency bundle (Homebrew/MacPorts); it would only load on this Mac")
             source=lookup.get(lower)
             if source is None:
                 if mac and dependency.startswith(("@rpath/","@loader_path/")):

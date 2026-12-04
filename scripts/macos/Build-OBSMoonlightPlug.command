@@ -586,7 +586,8 @@ test_libraries_bundled() {  # no reference to Homebrew, /usr/local, home or buil
   local f ref found=""
   while IFS= read -r f; do
     file "$f" | grep -q 'Mach-O' || continue
-    for ref in $(otool -L "$f" | tail -n +2 | awk '{print $1}'); do
+    # Indented lines are references; "path (architecture x):" lines are headers.
+    for ref in $(otool -L "$f" | grep -E '^[[:space:]]' | awk '{print $1}' | grep -v -x -F "$(otool -D "$f" 2>/dev/null | tail -n +2)"); do
       case "$ref" in
         /opt/homebrew/*|/usr/local/*|/Users/*|"$SRC"/*) found="$found$f -> $ref"$'\n' ;;
       esac
