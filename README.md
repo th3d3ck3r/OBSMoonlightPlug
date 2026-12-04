@@ -26,7 +26,7 @@ The transport and pairing code are pinned to Moonlight v6.2.0. OBS owns renderin
 
 Full Xcode is **not** required. With OBS 31+ installed in /Applications, Apple's Command Line Tools are enough (`xcode-select --install`): the `macos-clt` preset builds for your Mac's chip against the libobs inside your OBS.app, using OBS's headers from the pinned OBS source. OBS itself only builds with Xcode, so this mode links the installed OBS instead of building it. Without OBS installed, full Xcode builds the universal plugin with the `macos` preset.
 
-The easiest route is the one-click builder (`Build-OBSMoonlightPlug.command`): put it in an empty folder and double-click it. It checks the machine, clones or updates the project, builds, runs the tests (including loading the plugin into your OBS's libobs) and offers to install. From a checkout you can also run:
+The easiest route is the one-click builder, [`scripts/macos/Build-OBSMoonlightPlug.command`](scripts/macos/Build-OBSMoonlightPlug.command): download that one file into an empty folder (no spaces in its path) and double-click it. It checks the machine, clones or updates the project, builds, runs the tests (including loading the plugin into your OBS's libobs) and offers to install. From a checkout you can also run:
 
 ```sh
 bash scripts/build-mac.sh
