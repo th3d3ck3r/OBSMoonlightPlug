@@ -24,13 +24,15 @@ The transport and pairing code are pinned to Moonlight v6.2.0. OBS owns renderin
 
 ## Build and install on your Mac
 
-Requires full Xcode (opened once), CMake 3.28+ and OBS 31+ in /Applications. From the project folder run:
+Full Xcode is **not** required. With OBS 31+ installed in /Applications, Apple's Command Line Tools are enough (`xcode-select --install`): the `macos-clt` preset builds for your Mac's chip against the libobs inside your OBS.app, using OBS's headers from the pinned OBS source. OBS itself only builds with Xcode, so this mode links the installed OBS instead of building it. Without OBS installed, full Xcode builds the universal plugin with the `macos` preset.
+
+The easiest route is the one-click builder (`Build-OBSMoonlightPlug.command`): put it in an empty folder and double-click it. It checks the machine, clones or updates the project, builds, runs the tests (including loading the plugin into your OBS's libobs) and offers to install. From a checkout you can also run:
 
 ```sh
 bash scripts/build-mac.sh
 ```
 
-The script checks every dependency first, builds the plugin the same way as the GitHub Mac build, signs it, asks before quitting OBS, backs up any previous copy to `~/Library/Application Support/obs-studio/plugin-backups/`, and installs to `~/Library/Application Support/obs-studio/plugins/`. Its output is saved to `build-mac.log`.
+It checks every dependency first, picks the build mode, signs the plugin, asks before quitting OBS, backs up any previous copy to `~/Library/Application Support/obs-studio/plugin-backups/`, and installs to `~/Library/Application Support/obs-studio/plugins/`. Its output is saved to `build-mac.log`. To check that a built plugin loads into a real OBS: `bash scripts/macos-load-test.sh <plugin> /Applications/OBS.app <work folder>`.
 
 ## Build Windows and Mac packages
 

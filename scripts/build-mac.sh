@@ -3,7 +3,7 @@
 #
 #   bash scripts/build-mac.sh
 #
-# Follows the same steps as the GitHub Mac build (Xcode preset, OBS's own
+# Follows the same steps as the GitHub Mac builds (OBS's own
 # FFmpeg from obs-deps, the bundled OpenSSL script, bundle-runtimes.py), then
 # installs the signed plugin into your OBS plugins folder. Everything it prints
 # is also saved to build-mac.log so you can send it if something fails.
@@ -49,19 +49,27 @@ step "Checking this Mac"
 [[ "$(uname -s)" == "Darwin" ]] || fail "This script only runs on macOS."
 ok "macOS $(sw_vers -productVersion) on $(uname -m)"
 
-# Full Xcode is required: the project's Mac preset uses the Xcode generator.
-if ! xcodebuild -version >/dev/null 2>&1; then
-  fail "Full Xcode is required (Command Line Tools alone are not enough).
-  1. Install Xcode from the App Store.
-  2. Open it once and accept the license.
-  3. Run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-  Then run this script again."
+# Apple's Command Line Tools are enough when OBS is installed (preset macos-clt
+# builds against its libobs for this Mac's chip). Without OBS, full Xcode is
+# needed (preset macos builds OBS's libobs and a universal plugin).
+clang --version >/dev/null 2>&1 || fail "Apple's Command Line Tools are missing. Run: xcode-select --install, then run this script again."
+ok "$(clang --version | head -1 | sed 's/ (.*//')"
+arch="$(uname -m)"
+libobs="$obs_app/Contents/Frameworks/libobs.framework/Versions/A/libobs"
+if [[ -f "$libobs" ]] && lipo -archs "$libobs" 2>/dev/null | grep -qw "$arch"; then
+  mode=clt
+  ok "Build mode: Command Line Tools, $arch, against $obs_app"
+elif xcodebuild -version >/dev/null 2>&1; then
+  mode=xcode
+  ok "Build mode: $(xcodebuild -version | head -1), universal"
+else
+  fail "Install OBS $minimum_obs+ for $arch in /Applications (then only the Command Line Tools are needed),
+  or install full Xcode for a universal build."
 fi
-ok "$(xcodebuild -version | head -1)"
 
-command -v python3 >/dev/null || fail "python3 is missing. It comes with Xcode; run: xcode-select --install"
+command -v python3 >/dev/null || fail "python3 is missing. It comes with the Command Line Tools; run: xcode-select --install"
 ok "python3 $(python3 -c 'import platform;print(platform.python_version())')"
-command -v git >/dev/null || fail "git is missing. It comes with Xcode; run: xcode-select --install"
+command -v git >/dev/null || fail "git is missing. It comes with the Command Line Tools; run: xcode-select --install"
 ok "git"
 command -v perl >/dev/null && command -v make >/dev/null || fail "perl/make are missing (needed for OpenSSL). Run: xcode-select --install"
 ok "perl and make"
@@ -89,7 +97,10 @@ bash scripts/build-crypto-macos.sh || fail "OpenSSL build failed."
 ok "OpenSSL ready"
 
 step "Configuring the plugin"
-cmake --preset macos \
+if [[ "$mode" == clt ]]; then preset=macos-clt; build_dir=build_macos_clt; archs="$arch"
+else preset=macos; build_dir=build_macos; archs="arm64,x86_64"; fi
+cmake --preset "$preset" \
+  -DOBS_APP_PATH="$obs_app" -DCMAKE_OSX_ARCHITECTURES="${archs//,/;}" \
   -DOPENSSL_ROOT_DIR="$root/.deps/openssl-universal" \
   -DOPENSSL_USE_STATIC_LIBS=ON \
   -DRECEIVER_BUILD_TESTS=OFF \
@@ -97,10 +108,10 @@ cmake --preset macos \
   || fail "CMake configure failed. Look for the first 'CMake Error' above."
 ok "configured"
 
-step "Compiling (Apple Silicon + Intel, same as the GitHub build)"
-cmake --build --preset macos --parallel "$(sysctl -n hw.ncpu)" \
+step "Compiling ($archs)"
+cmake --build --preset "$preset" --parallel "$(sysctl -n hw.ncpu)" \
   || fail "Compile failed. Search the log for ': error:' to find the first error."
-original="$(find build_macos -maxdepth 3 -name "$plugin_name" -type d | head -1)"
+original="$(find "$build_dir" -maxdepth 3 -name "$plugin_name" -type d | head -1)"
 [[ -n "$original" ]] || fail "The build finished but $plugin_name was not found in build_macos."
 ok "built $original"
 
@@ -109,7 +120,7 @@ stage="$root/package/macos"
 rm -rf "$stage"
 mkdir -p "$stage"
 ditto "$original" "$stage/$plugin_name"
-python3 scripts/bundle-runtimes.py "$stage/$plugin_name" .deps || fail "Bundling or signing failed."
+python3 scripts/bundle-runtimes.py "$stage/$plugin_name" .deps --archs "$archs" || fail "Bundling or signing failed."
 codesign --verify --deep --strict "$stage/$plugin_name" || fail "Signature check failed."
 ok "bundled and signed"
 
