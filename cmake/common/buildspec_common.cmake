@@ -223,5 +223,11 @@ function(_check_dependencies)
 
   set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} CACHE PATH "CMake prefix search path" FORCE)
 
-  _setup_obs_studio()
+  if(OBS_MACOS_CLT)
+    # Command Line Tools builds link the installed OBS.app's libobs and only
+    # need OBS's headers, so OBS itself (which requires Xcode) is not built.
+    set(OBS_SOURCE_DIR "${dependencies_dir}/${_obs_destination}" CACHE PATH "OBS source used for headers" FORCE)
+  else()
+    _setup_obs_studio()
+  endif()
 endfunction()

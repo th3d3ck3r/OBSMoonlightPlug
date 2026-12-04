@@ -94,8 +94,58 @@ jobs:
           name: obs-gamestream-receiver-macos-universal
           path: obs-gamestream-receiver-macos-universal.zip
           if-no-files-found: error
+  macos-clt:
+    # Proves the Command Line Tools build (no Xcode): Xcode is switched off,
+    # the plugin is built against the libobs in the official OBS Apple Silicon
+    # download, then loaded into that libobs to check its source registers.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: .deps
+          key: macos-clt-openssl-3.5.8-obs-2025-07-11-v1
+      - name: Use only the Command Line Tools
+        run: |
+          sudo xcode-select -s /Library/Developer/CommandLineTools
+          xcode-select -p
+          if xcodebuild -version >/dev/null 2>&1; then echo "xcodebuild is still usable; this job must not use Xcode"; exit 1; fi
+          clang --version
+      - name: Get OBS 31.1.1 (Apple Silicon)
+        run: |
+          curl -fL --retry 3 -o obs.dmg https://github.com/obsproject/obs-studio/releases/download/31.1.1/OBS-Studio-31.1.1-macOS-Apple.dmg
+          hdiutil attach obs.dmg -nobrowse -readonly -mountpoint /tmp/obs-dmg
+          ditto /tmp/obs-dmg/OBS.app "$RUNNER_TEMP/OBS.app"
+          hdiutil detach /tmp/obs-dmg
+      - name: Build universal crypto dependency
+        run: bash scripts/build-crypto-macos.sh
+      - name: Configure and build with the Command Line Tools
+        run: |
+          cmake --preset macos-clt -DOBS_APP_PATH="$RUNNER_TEMP/OBS.app" -DOPENSSL_ROOT_DIR="$PWD/.deps/openssl-universal" -DOPENSSL_USE_STATIC_LIBS=ON -DRECEIVER_BUILD_TESTS=OFF
+          cmake --build --preset macos-clt --parallel 4
+          test -d build_macos_clt/obs-gamestream-receiver.plugin
+          mkdir -p package/macos-clt
+          ditto build_macos_clt/obs-gamestream-receiver.plugin package/macos-clt/obs-gamestream-receiver.plugin
+          python3 scripts/bundle-runtimes.py package/macos-clt/obs-gamestream-receiver.plugin .deps --archs arm64
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .deps
+          key: macos-clt-openssl-3.5.8-obs-2025-07-11-v1
+      - name: Check the bundle
+        run: |
+          plugin=package/macos-clt/obs-gamestream-receiver.plugin
+          plutil -lint "$plugin/Contents/Info.plist"
+          plutil -p "$plugin/Contents/Info.plist"
+          otool -l "$plugin/Contents/MacOS/obs-gamestream-receiver" | grep -A2 LC_RPATH | grep -q '@executable_path/../Frameworks'
+          otool -L "$plugin/Contents/MacOS/obs-gamestream-receiver"
+          lipo -archs "$plugin/Contents/MacOS/obs-gamestream-receiver"
+          codesign --verify --deep --strict --verbose=2 "$plugin"
+          test -f "$plugin/Contents/Resources/locale/en-US.ini"
+      - name: Load the plugin into OBS's libobs
+        run: bash scripts/macos-load-test.sh package/macos-clt/obs-gamestream-receiver.plugin "$RUNNER_TEMP/OBS.app" "$RUNNER_TEMP/load-test"
   release:
-    needs: [linux-check, windows, macos]
+    needs: [linux-check, windows, macos, macos-clt]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

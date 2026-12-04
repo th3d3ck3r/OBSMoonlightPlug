@@ -16,7 +16,11 @@ include(helpers)
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
-find_package(libobs REQUIRED)
+if(APPLE AND OBS_MACOS_CLT)
+  include(libobs-from-app)
+else()
+  find_package(libobs REQUIRED)
+endif()
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 if(ENABLE_FRONTEND_API)
