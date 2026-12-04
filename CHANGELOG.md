@@ -1,5 +1,11 @@
 # Changelog
 
+## Build on a Mac without Xcode
+
+- New `macos-clt` preset: builds with only Apple's Command Line Tools for the Mac's chip, against the libobs in an installed OBS.app and OBS's headers from the pinned source. The Xcode `macos` preset is unchanged.
+- `scripts/macos-load-test.sh` loads a built plugin into a real OBS libobs and checks its source registers. A new CI job switches Xcode off, builds against the official OBS 31.1.1 Apple Silicon download and runs this load test.
+- `scripts/build-mac.sh` uses the Command Line Tools mode when OBS is installed. `bundle-runtimes.py` takes `--archs`.
+
 ## Pairing, frame pacing and connection repair
 
 - Moonlight-style pairing: random PIN per attempt shown in a pop-up, Cancel support, Unpair button. Pairings are stored per host ID (migrated from the old per-address files).

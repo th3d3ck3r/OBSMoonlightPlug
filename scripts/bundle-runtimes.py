@@ -15,6 +15,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("plugin",type=Path)
     parser.add_argument("sdk",type=Path)
+    parser.add_argument("--archs",default="arm64,x86_64",help="architectures every Mac binary must contain")
     args=parser.parse_args()
     mac=sys.platform=="darwin"
     if not mac and sys.platform!="win32":
@@ -68,7 +69,7 @@ def main():
     (manifest_directory/"receiver-media-runtime-files.txt").write_text("\n".join(bundled)+"\n")
     if mac:
         for binary in visited:
-            subprocess.run(["lipo",str(binary),"-verify_arch","arm64","x86_64"],check=True)
+            subprocess.run(["lipo",str(binary),"-verify_arch",*args.archs.split(",")],check=True)
         # Sign nested code first, then the complete plugin. Do not write into
         # the bundle after this point.
         for binary in sorted(visited):

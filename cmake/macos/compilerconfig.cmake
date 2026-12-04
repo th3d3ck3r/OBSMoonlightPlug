@@ -5,8 +5,19 @@ include_guard(GLOBAL)
 option(ENABLE_COMPILER_TRACE "Enable clang time-trace" OFF)
 mark_as_advanced(ENABLE_COMPILER_TRACE)
 
-if(NOT XCODE)
-  message(FATAL_ERROR "Building OBS Studio on macOS requires Xcode generator.")
+option(
+  OBS_MACOS_CLT
+  "Build with the Command Line Tools (no Xcode) against an installed OBS.app; Apple Silicon only"
+  OFF
+)
+set(OBS_APP_PATH "/Applications/OBS.app" CACHE PATH "OBS.app used for libobs in OBS_MACOS_CLT builds")
+
+if(NOT XCODE AND NOT OBS_MACOS_CLT)
+  message(
+    FATAL_ERROR
+    "Building on macOS requires the Xcode generator (preset 'macos'), "
+    "or the 'macos-clt' preset to build with the Command Line Tools against an installed OBS.app."
+  )
 endif()
 
 include(ccache)
@@ -56,7 +67,11 @@ function(check_sdk_requirements)
   endif()
 endfunction()
 
-check_sdk_requirements()
+if(XCODE)
+  check_sdk_requirements()
+else()
+  message(STATUS "Building without Xcode (Command Line Tools) against ${OBS_APP_PATH}")
+endif()
 
 # Enable dSYM generator for release builds
 string(APPEND CMAKE_C_FLAGS_RELEASE " -g")

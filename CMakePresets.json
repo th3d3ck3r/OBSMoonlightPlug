@@ -118,6 +118,32 @@
         "CMAKE_COMPILE_WARNING_AS_ERROR": true,
         "ENABLE_CCACHE": true
       }
+    },
+    {
+      "name": "macos-clt",
+      "displayName": "macOS Apple Silicon (Command Line Tools)",
+      "description": "Build for Apple Silicon with only the Command Line Tools, linking the installed OBS.app",
+      "inherits": [
+        "template"
+      ],
+      "binaryDir": "${sourceDir}/build_macos_clt",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "generator": "Unix Makefiles",
+      "warnings": {
+        "dev": true,
+        "deprecated": true
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "12.0",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "OBS_MACOS_CLT": true,
+        "CODESIGN_IDENTITY": "-"
+      }
     }
   ],
   "buildPresets": [
@@ -161,6 +187,13 @@
       "configurePreset": "ubuntu-ci-x86_64",
       "displayName": "Ubuntu x86_64 CI",
       "description": "Ubuntu CI build for x86_64",
+      "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "macos-clt",
+      "configurePreset": "macos-clt",
+      "displayName": "macOS Apple Silicon (Command Line Tools)",
+      "description": "Apple Silicon build without Xcode",
       "configuration": "RelWithDebInfo"
     }
   ]

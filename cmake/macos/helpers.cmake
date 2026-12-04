@@ -35,6 +35,16 @@ function(set_target_properties_plugin target)
       XCODE_ATTRIBUTE_INSTALL_PATH "$(USER_LIBRARY_DIR)/Application Support/obs-studio/plugins"
   )
 
+  if(NOT XCODE)
+    # Xcode generates these for the 'macos' preset; plain make needs them spelled out.
+    set(PLUGIN_TARGET_NAME ${target})
+    set(PLUGIN_COPYRIGHT "(c) ${CURRENT_YEAR} ${PLUGIN_AUTHOR}")
+    configure_file(cmake/macos/resources/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/${target}-Info.plist" @ONLY)
+    set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/${target}-Info.plist")
+    # Same search path Xcode sets (LD_RUNPATH_SEARCH_PATHS): Qt and libobs come from OBS.app.
+    target_link_options(${target} PRIVATE "LINKER:-rpath,@executable_path/../Frameworks" "LINKER:-dead_strip")
+  endif()
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos/entitlements.plist")
     set_target_properties(
       ${target}
