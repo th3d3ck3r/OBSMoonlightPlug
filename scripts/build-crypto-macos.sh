@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "build-crypto-macos.sh: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 root="$(cd "$(dirname "$0")/.." && pwd)"
 crypto_root="$root/.deps/openssl-universal"
 mkdir -p "$root/.deps"
@@ -23,9 +24,11 @@ for architecture in arm64 x86_64; do
     make install_sw
   )
 done
+echo "build-crypto-macos.sh: combining arm64 and x86_64 into $crypto_root"
 mkdir -p "$crypto_root/lib" "$crypto_root/include"
 cp -R "$root/.deps/openssl-arm64/include/openssl" "$crypto_root/include/"
 lipo -create "$root/.deps/openssl-arm64/lib/libcrypto.a" "$root/.deps/openssl-x86_64/lib/libcrypto.a" -output "$crypto_root/lib/libcrypto.a"
 lipo -create "$root/.deps/openssl-arm64/lib/libssl.a" "$root/.deps/openssl-x86_64/lib/libssl.a" -output "$crypto_root/lib/libssl.a"
 lipo "$crypto_root/lib/libcrypto.a" -verify_arch arm64 x86_64
 cp "$source_dir/LICENSE.txt" "$crypto_root/OPENSSL-LICENSE.txt"
+echo "build-crypto-macos.sh: done"

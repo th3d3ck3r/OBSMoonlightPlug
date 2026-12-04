@@ -260,11 +260,17 @@ show_failure() {  # show_failure LOGFILE [lines]
   term_width
   # Only the output of the step that failed (after the last ===== marker).
   section=$(awk '/^===== /{buf=""; next} /^\$ /{next} {buf=buf $0 "\n"} END{printf "%s", buf}' "$log")
-  lines=$(printf '%s\n' "$section" | grep -E -i '(error|fatal|failed|not found|cannot|no such|denied|\*\*)' \
-          | grep -v -E -i '(warning:|-- Performing Test|-- Check |WARNING_AS_ERROR|-Werror|-Wno-error)' | tail -n "$n")
-  [ -z "$lines" ] && lines=$(printf '%s\n' "$section" | tail -n "$n")
-  printf '\n  %sWhat went wrong (most relevant lines):%s\n' "$B" "$N"
-  printf '%s' "$R"; printf '%s\n' "$(asc "$lines")" | fold -w $((W - 4)) | sed 's/^/    /'; printf '%s' "$N"
+  # Lines that look like errors (not banners such as OpenSSL's *** boxes),
+  # then always the last lines of output, where the actual failure usually is.
+  lines=$(printf '%s\n' "$section" | grep -v -E '^[[:space:]]*\*\*\*' \
+          | grep -E -i '(error|fatal|failed|not found|cannot|can.t |no such|denied|\*\* )' \
+          | grep -v -E -i '(warning:|-- Performing Test|-- Check |WARNING_AS_ERROR|-Werror|-Wno-error)' | tail -n 20)
+  if [ -n "$lines" ]; then
+    printf '\n  %sError lines:%s\n' "$B" "$N"
+    printf '%s' "$R"; printf '%s\n' "$(asc "$lines")" | fold -w $((W - 4)) | sed 's/^/    /'; printf '%s' "$N"
+  fi
+  printf '\n  %sLast lines of output:%s\n' "$B" "$N"
+  printf '%s' "$D"; asc "$(printf '%s\n' "$section" | grep -v '^[[:space:]]*$' | tail -n 15)" | fold -w $((W - 4)) | sed 's/^/    /'; printf '\n%s' "$N"
   printf '\n  %sFull log:%s\n' "$B" "$N"; wrapped 4 "$log"
 }
 
