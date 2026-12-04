@@ -20,7 +20,7 @@
 
 # ----------------------------------------------------------------- settings --
 REPO_URL="https://github.com/th3d3ck3r/OBSMoonlightPlug.git"
-BRANCH="main"
+BRANCH=""   # empty: keep building the branch already in source/ (main on the first run)
 PROJECT_TITLE="OBSMoonlightPlug"
 PROJECT_SUBTITLE="GameStream Receiver for OBS"
 PLUGIN_NAME="obs-gamestream-receiver.plugin"
@@ -53,6 +53,7 @@ BUILD_MODE=""        # clt (Command Line Tools + installed OBS) or xcode
 HAVE_XCODE=0
 OBS_VERSION=""
 ARCH="$(uname -m)"
+UPDATED=0
 
 if [ -t 1 ]; then
   R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; C=$'\033[36m'; D=$'\033[2m'; B=$'\033[1m'; N=$'\033[0m'
@@ -474,6 +475,10 @@ get_source() {
       || { show_failure "$LOGS/2-source.log"; fail_stage "Could not download the project."; }
   else
     old=$(git -C "$SRC" rev-parse HEAD 2>/dev/null)
+    if [ "$ONLINE" = 1 ] && [ "$BRANCH" != "main" ] && ! git -C "$SRC" ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+      warn "Branch $BRANCH is no longer on GitHub (it was probably merged); building main"
+      BRANCH="main"
+    fi
     if [ "$ONLINE" = 1 ]; then
       run_step "Fetching updates" "$LOGS/2-source.log" spin \
         git -C "$SRC" fetch --prune origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
@@ -707,8 +712,38 @@ prune_logs() {  # keep the 10 most recent runs (only inside this folder)
 }
 
 # ==================================================================== main ==
+# Which branch to build: the one set above, else the one source/ is already
+# on, else main.
+resolve_branch() {
+  if [ -z "$BRANCH" ] && [ -d "$SRC/.git" ]; then
+    BRANCH=$(git -C "$SRC" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  fi
+  [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ] && BRANCH="main"
+}
+
+# Replace this builder with the newer copy that ships in the project, then
+# restart it, so it never has to be downloaded again.
+self_update() {
+  local me="$HERE/$(basename "$0")" repo_copy="$SRC/scripts/macos/Build-OBSMoonlightPlug.command"
+  [ "$UPDATED" = 1 ] && return 0
+  [ -f "$repo_copy" ] || return 0
+  cmp -s "$repo_copy" "$me" && return 0
+  if ! bash -n "$repo_copy" 2>/dev/null; then
+    warn "The project's newer builder has a problem; keeping this version"
+    return 0
+  fi
+  if cp "$repo_copy" "$me.new" && chmod 755 "$me.new" && mv -f "$me.new" "$me"; then
+    ok "Builder updated to the newest version from the project; restarting it"
+    exec bash "$me" --updated
+  fi
+  rm -f "$me.new"
+  warn "Could not update the builder; continuing with this version"
+}
+
 main() {
+  [ "${1:-}" = "--updated" ] && UPDATED=1
   cd "$HERE" || exit 1
+  resolve_branch
   mkdir -p "$LOGS" "$CACHE"
   ln -sfn "$LOGS" "$HERE/logs/latest" 2>/dev/null
   printf '\n'
@@ -719,6 +754,7 @@ main() {
   box_bottom
   check_machine
   get_source
+  self_update
   build
   run_tests
   summary
