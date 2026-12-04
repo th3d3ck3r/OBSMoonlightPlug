@@ -11,6 +11,14 @@ import sys
 import re
 
 
+def require_archs(path, archs):
+    # `lipo -archs` works with every lipo; newer ones accept only one -verify_arch architecture.
+    found = subprocess.run(['lipo', '-archs', str(path)], check=True, capture_output=True, text=True).stdout.split()
+    missing = [a for a in archs if a not in found]
+    if missing:
+        raise RuntimeError(f'{path} is missing {", ".join(missing)} (has {" ".join(found)})')
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("plugin",type=Path)
@@ -69,7 +77,7 @@ def main():
     (manifest_directory/"receiver-media-runtime-files.txt").write_text("\n".join(bundled)+"\n")
     if mac:
         for binary in visited:
-            subprocess.run(["lipo",str(binary),"-verify_arch",*args.archs.split(",")],check=True)
+            require_archs(binary,args.archs.split(","))
         # Sign nested code first, then the complete plugin. Do not write into
         # the bundle after this point.
         for binary in sorted(visited):

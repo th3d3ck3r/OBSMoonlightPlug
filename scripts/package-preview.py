@@ -7,6 +7,14 @@ import sys
 import tempfile
 import zipfile
 
+
+def require_archs(path, archs):
+    # `lipo -archs` works with every lipo; newer ones accept only one -verify_arch architecture.
+    found = subprocess.run(['lipo', '-archs', str(path)], check=True, capture_output=True, text=True).stdout.split()
+    missing = [a for a in archs if a not in found]
+    if missing:
+        raise RuntimeError(f'{path} is missing {", ".join(missing)} (has {" ".join(found)})')
+
 platform, stage_arg = sys.argv[1:]
 stage = Path(stage_arg)
 notices = stage / 'licenses'
@@ -61,7 +69,7 @@ if platform == 'macos-universal':
         plugin = Path(directory) / 'obs-gamestream-receiver.plugin'
         subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', str(plugin)], check=True)
         executable = plugin / 'Contents/MacOS/obs-gamestream-receiver'
-        subprocess.run(['lipo', str(executable), '-verify_arch', 'arm64', 'x86_64'], check=True)
+        require_archs(executable, ['arm64', 'x86_64'])
         if not os.access(executable, os.X_OK):
             raise RuntimeError('Archive lost executable permissions')
         if not os.access(Path(directory) / 'Install.command', os.X_OK):

@@ -591,6 +591,15 @@ test_libraries_bundled() {  # no reference to Homebrew, /usr/local, home or buil
   echo "All library references are inside the bundle, OBS or macOS."
 }
 
+has_archs() {  # has_archs FILE ARCH...   (lipo -archs works with every lipo version)
+  local file="$1" found arch; shift
+  found=" $(lipo -archs "$file" 2>&1) "
+  echo "$file:$found"
+  for arch in "$@"; do
+    case "$found" in *" $arch "*) ;; *) echo "missing $arch"; return 1 ;; esac
+  done
+}
+
 test_obs_compatible() {
   local v
   [ -d /Applications/OBS.app ] || { echo "OBS.app not found in /Applications"; return 1; }
@@ -607,9 +616,9 @@ run_tests() {
   run_test "Receive-only audit (repo test)" python3 "$SRC/tests/audit_receive_only.py"
   run_test "Plugin signature is valid" codesign --verify --deep --strict --verbose=2 "$OUT/$PLUGIN_NAME"
   if [ "$BUILD_MODE" = clt ]; then
-    run_test "Binary is $ARCH" lipo "$exe" -verify_arch "$ARCH"
+    run_test "Binary is $ARCH" has_archs "$exe" "$ARCH"
   else
-    run_test "Universal binary (arm64 + x86_64)" lipo "$exe" -verify_arch arm64 x86_64
+    run_test "Universal binary (arm64 + x86_64)" has_archs "$exe" arm64 x86_64
   fi
   run_test "Libraries bundled (no Homebrew paths)" test_libraries_bundled
   run_test "Repo scripts parse" sh -c 'for f in "$1"/scripts/*.sh "$1"/scripts/macos/*.command; do [ -f "$f" ] || continue; echo "$f"; bash -n "$f" || exit 1; done' _ "$SRC"
